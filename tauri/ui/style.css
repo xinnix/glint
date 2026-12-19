@@ -151,6 +151,10 @@ button.secondary:hover { background: color-mix(in srgb, var(--text-3) 16%, trans
 #widget-toggle-btn.on:hover { background: color-mix(in srgb, var(--green) 22%, transparent); }
 #widget-toggle-btn.on:active { background: color-mix(in srgb, var(--green) 28%, transparent); }
 
+/* Star 入口（面板底部）：金色星标，与绿/橙等状态色区分开 */
+#star-btn svg { color: #f0b429; fill: currentColor; }
+#star-btn:hover { color: var(--text); }
+
 /* ============ 状态徽章 ============ */
 
 .pill {
@@ -225,13 +229,18 @@ main.manage-body::-webkit-scrollbar { width: 0; height: 0; }
   padding: 0 12px 9px 31px;
 }
 
-/* 面板底部状态图例：行内只保留状态点颜色，语义统一在此标注 */
+/* 面板底部状态图例 + Star 入口同一行：左侧五色图例，右侧常驻 Star 按钮 */
+.status-bar {
+  display: flex; align-items: center;
+  padding-right: 8px;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
 .status-legend {
   display: flex; align-items: center; gap: 12px;
   padding: 6px 14px;
-  border-top: 1px solid var(--border);
   font-size: 10.5px; color: var(--text-3);
-  flex-shrink: 0;
+  flex: 1; min-width: 0;
 }
 .status-legend .lg { display: inline-flex; align-items: center; gap: 4px; }
 .status-legend .lg .dot { width: 7px; height: 7px; }

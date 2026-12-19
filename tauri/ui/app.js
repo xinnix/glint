@@ -26,6 +26,7 @@ const I18N = {
     issuesSection: 'Issues · {n} 个开放', viewAllIssues: '查看全部', noOpenIssues: '暂无开放 issue',
     allPass: '全部检查通过',
     tokenPresent: '已登录 GitHub',
+    tokenPresentShort: '已登录',
     tokenMissing: '未登录：仅公共仓库，限流 60 次/时',
     onboardTitle: '通过 GitHub 登录，开始监控',
     onboardDesc: '登录后勾选要监控的仓库（含私有仓库），享受更高限流。Token 只存本机钥匙串，无服务器、无遥测。',
@@ -43,6 +44,7 @@ const I18N = {
     autostartOn: '已开启开机自启（下次登录生效）', autostartOff: '已关闭开机自启',
     autostartFailed: '设置失败：{msg}',
     widgetToggle: '桌面组件',
+    starBtn: 'Star', starTitle: '在 GitHub 上 Star Glint',
     updateAvailable: '新版本 v{v} 可用', updateDownload: '下载',
     updateChip: '新版本 v{v}', viewRelease: '查看 Release 页',
     notesEmpty: '暂无更新说明',
@@ -84,6 +86,7 @@ const I18N = {
     issuesSection: '{n} open issues', viewAllIssues: 'View all', noOpenIssues: 'No open issues',
     allPass: 'All checks passed',
     tokenPresent: 'Signed in with GitHub',
+    tokenPresentShort: 'Signed in',
     tokenMissing: 'Not signed in: public repos only, 60 req/h',
     onboardTitle: 'Sign in with GitHub to start monitoring',
     onboardDesc: 'Pick repositories to watch (private ones included) with higher rate limits. The token stays in your system keychain — no server, no telemetry.',
@@ -101,6 +104,7 @@ const I18N = {
     autostartOn: 'Launch at login enabled (applies at next sign-in)', autostartOff: 'Launch at login disabled',
     autostartFailed: 'Failed to set: {msg}',
     widgetToggle: 'Widget',
+    starBtn: 'Star', starTitle: 'Star Glint on GitHub',
     updateAvailable: 'New version v{v} available', updateDownload: 'Download',
     updateChip: 'Update v{v}', viewRelease: 'View on GitHub',
     notesEmpty: 'No release notes',
@@ -163,6 +167,9 @@ function applyI18n() {
   });
   document.querySelectorAll('[data-i18n-ph]').forEach((el) => {
     el.placeholder = t(el.dataset.i18nPh);
+  });
+  document.querySelectorAll('[data-i18n-title]').forEach((el) => {
+    el.title = t(el.dataset.i18nTitle);
   });
   document.getElementById('lang-btn').textContent = lang === 'zh' ? 'EN' : '中文';
   document.getElementById('onboard-lang-btn').textContent = lang === 'zh' ? 'EN' : '中文';
@@ -716,7 +723,8 @@ async function renderTokenInfo() {
   const info = await invoke('token_info_cmd');
   report(`token_info: present=${info.present} source=${info.source}`);
   const text = info.present ? t('tokenPresent') : t('tokenMissing');
-  document.getElementById('token-info').textContent = text;
+  // 底栏空间有限（管理 / 刷新 / 桌面组件 / 退出），登录态用短文案，详情留给管理页
+  document.getElementById('token-info').textContent = info.present ? t('tokenPresentShort') : text;
   document.getElementById('token-manage-info').textContent = text;
   applyAuthState(info.present);
 }
@@ -949,6 +957,10 @@ function bindEvents() {
 
   document.getElementById('refresh-btn').addEventListener('click', () => invoke('refresh_now'));
   document.getElementById('quit-btn').addEventListener('click', () => invoke('quit_app'));
+  // Star 按钮：打开项目主页让用户点 Star（管理页之外也多一个低门槛入口）
+  document.getElementById('star-btn').addEventListener('click', () => {
+    invoke('open_url', { url: 'https://github.com/xinnix/glint' });
+  });
 
   const toggleLang = async () => {
     lang = lang === 'zh' ? 'en' : 'zh';
