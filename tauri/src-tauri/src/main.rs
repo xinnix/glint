@@ -2046,8 +2046,38 @@ fn severity_rank(status: &str) -> u8 {
 
 // ============ 轮询线程 ============
 
+/// 网络类失败（DNS 失败 / 连接超时等）：几乎总是暂时性的，不能当成 CI 错误。
+fn is_network_error(st: &RepoState) -> bool {
+    st.status == "error" && matches!(st.error_text.as_deref(), Some(e) if e.starts_with("NETWORK"))
+}
+
+fn all_network_failed(states: &[RepoState]) -> bool {
+    !states.is_empty() && states.iter().all(is_network_error)
+}
+
+/// 个别仓库网络失败时，用上一轮状态占位，避免单点抖动在面板/托盘上冒紫点。
+fn hold_network_errors(states: &mut [RepoState], last: &HashMap<String, RepoState>) {
+    for st in states.iter_mut() {
+        if is_network_error(st) {
+            if let Some(old) = last.get(&st.repo) {
+                *st = old.clone();
+            }
+        }
+    }
+}
+
+/// 断网期间保留上一轮状态的宽限时长：合盖唤醒后网络通常几秒内恢复，
+/// 超过这个时长仍无网络才照实显示错误（避免托盘长期停留在过期状态）。
+const OFFLINE_GRACE_MS: u64 = 90_000;
+/// 断网期间的重试节奏（秒）：先快后慢，网络一就绪立刻恢复，又不会长期高频空转。
+const OFFLINE_RETRY_SECS: [u64; 6] = [3, 5, 10, 20, 40, 60];
+
 fn poller(app: AppHandle, rx: mpsc::Receiver<()>) {
     let mut prev: HashMap<String, String> = HashMap::new();
+    // 上一轮完整状态：断网时用它顶住界面
+    let mut last_states: HashMap<String, RepoState> = HashMap::new();
+    let mut offline_since: Option<u64> = None;
+    let mut retry_step = 0usize;
     loop {
         let shared = app.state::<Shared>();
         shared.refreshing.store(true, Ordering::Relaxed);
@@ -2074,6 +2104,52 @@ fn poller(app: AppHandle, rx: mpsc::Receiver<()>) {
             .iter()
             .filter_map(|r| map.lock().unwrap().get(r).cloned())
             .collect();
+
+        // 合盖唤醒后网络要几秒才恢复，此时拉取全部失败。这不是 CI 状态，不能冒紫点：
+        // 宽限期内保留上一轮快照与检查时间，并按 OFFLINE_RETRY_SECS 快速重试。
+        // 首次启动（如开机自启）还没有上一轮快照时，先按「加载中」占位。
+        let mut hold_errors = true;
+        if all_network_failed(&states) {
+            let since = *offline_since.get_or_insert_with(now_ms);
+            if now_ms().saturating_sub(since) < OFFLINE_GRACE_MS {
+                let mut held: Vec<RepoState> = repos
+                    .iter()
+                    .map(|r| {
+                        last_states.get(r).cloned().unwrap_or_else(|| RepoState {
+                            repo: r.clone(),
+                            status: "loading".into(),
+                            open_prs: -1,
+                            open_issues: -1,
+                            ..Default::default()
+                        })
+                    })
+                    .collect();
+                held.sort_by_key(|s| severity_rank(&s.status));
+                *shared.snapshot.lock().unwrap() = held.clone();
+                shared.refreshing.store(false, Ordering::Relaxed);
+                let ts = *shared.last_refresh_ms.lock().unwrap();
+                update_tray(&app, &held);
+                let _ = app.emit(
+                    "status-updated",
+                    Snapshot { repos: held, last_refresh_ms: ts, refreshing: false },
+                );
+                let secs = OFFLINE_RETRY_SECS[retry_step.min(OFFLINE_RETRY_SECS.len() - 1)];
+                retry_step += 1;
+                let _ = rx.recv_timeout(Duration::from_secs(secs));
+                continue;
+            }
+            // 断网超过宽限期：照实发布错误，避免托盘长期停在过期状态
+            hold_errors = false;
+            retry_step = 0;
+        } else {
+            offline_since = None;
+            retry_step = 0;
+        }
+
+        // 部分仓库网络失败（个别请求超时）：用上一轮状态占位，不让单点抖动冒紫点
+        if hold_errors {
+            hold_network_errors(&mut states, &last_states);
+        }
         // 失败仓库置顶（稳定排序，组内保持配置顺序），托盘菜单与面板共用此顺序
         states.sort_by_key(|s| severity_rank(&s.status));
 
@@ -2084,7 +2160,11 @@ fn poller(app: AppHandle, rx: mpsc::Receiver<()>) {
                     notify_status_change(&app, &cfg, st, old);
                 }
             }
-            prev.insert(st.repo.clone(), st.status.clone());
+            // 网络失败不入档：它不是 CI 状态变化，网络恢复后仍按上次真实结果比较/回退
+            if !is_network_error(st) {
+                prev.insert(st.repo.clone(), st.status.clone());
+                last_states.insert(st.repo.clone(), st.clone());
+            }
         }
 
         *shared.snapshot.lock().unwrap() = states.clone();
@@ -2103,6 +2183,59 @@ fn poller(app: AppHandle, rx: mpsc::Receiver<()>) {
             cfg.interval_seconds.max(10)
         };
         let _ = rx.recv_timeout(Duration::from_secs(secs));
+    }
+}
+
+#[cfg(test)]
+mod poller_tests {
+    use super::*;
+
+    fn state(repo: &str, status: &str, err: Option<&str>) -> RepoState {
+        RepoState {
+            repo: repo.into(),
+            status: status.into(),
+            error_text: err.map(String::from),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn network_error_falls_back_to_last_known_state() {
+        let mut states = vec![
+            state("a/b", "error", Some("NETWORK dns lookup failed")),
+            state("c/d", "success", None),
+        ];
+        let mut last = HashMap::new();
+        last.insert("a/b".to_string(), state("a/b", "failed", None));
+
+        hold_network_errors(&mut states, &last);
+
+        assert_eq!(states[0].status, "failed");
+        assert!(states[0].error_text.is_none());
+        assert_eq!(states[1].status, "success");
+    }
+
+    #[test]
+    fn http_errors_are_not_treated_as_network_failures() {
+        let mut states = vec![state("a/b", "error", Some("HTTP_404"))];
+        let mut last = HashMap::new();
+        last.insert("a/b".to_string(), state("a/b", "success", None));
+
+        hold_network_errors(&mut states, &last);
+
+        assert_eq!(states[0].status, "error");
+        assert_eq!(states[0].error_text.as_deref(), Some("HTTP_404"));
+    }
+
+    #[test]
+    fn all_network_failed_needs_a_non_empty_all_network_result() {
+        assert!(!all_network_failed(&[]));
+        assert!(all_network_failed(&[state("a/b", "error", Some("NETWORK timeout"))]));
+        assert!(!all_network_failed(&[
+            state("a/b", "error", Some("NETWORK timeout")),
+            state("c/d", "success", None),
+        ]));
+        assert!(!all_network_failed(&[state("a/b", "error", Some("HTTP_403"))]));
     }
 }
 
