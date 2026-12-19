@@ -4,6 +4,14 @@ All notable changes to Glint are documented here. Format: [Keep a Changelog](htt
 
 ## [Unreleased]
 
+## [1.4.2-beta.1] - 2026-12-19
+
+### Added
+- **面板新增 Star 入口**：底部状态图例行右侧常驻「★ Star」按钮，点击打开项目主页（github.com/xinnix/glint）；底栏登录态文案收紧为「已登录 / Signed in」，给按钮让出空间
+
+### Fixed
+- **合盖唤醒后首次检查误报错误（紫点）**：MacBook 合盖休眠期间没有网络，开盖后要几秒才恢复，此前第一轮轮询会把 DNS / 连接失败当成 CI 错误，托盘与面板闪紫色点。现在网络类失败按暂时状态处理——宽限期内保留上一轮快照与「上次检查」时间，并按 3s → 60s 退避快速重试；连续断网超过 90 秒才照实显示错误，网络一恢复立即刷新
+
 ## [1.4.1-beta.1] - 2026-11-06
 
 ### Changed
